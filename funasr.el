@@ -196,6 +196,16 @@ the made up \"funasr-start\" on the initial call."
 
 ;;; The worker process
 
+(defun funasr--kill-stale-worker ()
+  "Kill a worker left over from an earlier session, silently.
+
+The sentinel of a process deleted this way still fires, so forget about the
+process first: its sentinel must not tear down the session we are starting."
+  (let ((stale funasr--process))
+    (setq funasr--process nil)
+    (when (and stale (process-live-p stale))
+      (delete-process stale))))
+
 (defun funasr--ensure-process ()
   "Start the Python worker, which reports READY once the model is loaded."
   (unless (funasr--installed-p)
@@ -203,8 +213,7 @@ the made up \"funasr-start\" on the initial call."
   (setq funasr--pending t)
   (message "funasr: loading model (see *funasr*)")
   (with-current-buffer (get-buffer-create "*funasr*") (erase-buffer))
-  (when (and funasr--process (process-live-p funasr--process))
-    (delete-process funasr--process))
+  (funasr--kill-stale-worker)
   (setq funasr--process
         (make-process
          :name "funasr-worker"
@@ -237,8 +246,7 @@ the made up \"funasr-start\" on the initial call."
       (if funasr--stopping
           (progn (setq funasr--stopping nil) (message "funasr: stopped"))
         (message "funasr: worker stopped unexpectedly (%s), see *funasr*"
-                 (string-trim event))
-        (display-buffer (get-buffer-create "*funasr*")))
+                 (string-trim event)))
       (funasr--end-session))))
 
 ;;; Live insertion

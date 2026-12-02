@@ -53,5 +53,19 @@
            (should (equal (buffer-string) "corrected. next one")))
        (delete-process proc)))))
 
+(ert-deftest funasr-killing-a-stale-worker-keeps-the-session ()
+  "A leftover worker must not cancel the session started on top of it."
+  (let ((funasr--process nil)
+        (funasr--stopping nil))
+    (funasr-test--session
+     (let ((stale (start-process "funasr-stale" nil "sleep" "10")))
+       (set-process-sentinel stale (function funasr--worker-sentinel))
+       (setq funasr--process stale)
+       (funasr--kill-stale-worker)
+       (accept-process-output nil 0.3)         ; let its sentinel run
+       (should (null funasr--process))
+       (should funasr--session)
+       (should (marker-buffer funasr--marker))))))
+
 (provide 'funasr-test)
 ;;; funasr-test.el ends here
