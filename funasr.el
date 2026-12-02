@@ -23,7 +23,9 @@
 ;; `funasr-wakeword-mode' listens (openwakeword) for a wake word
 ;; continuously; `funasr-run' starts a dictation session by hand instead.
 ;; A session ends when you stop talking (`funasr-stop-on-silence') or when
-;; you call `funasr-run' again.
+;; you call `funasr-run' again.  If the wake word is unreliable, skip the
+;; mode entirely and bind `funasr-run' to a key, e.g.
+;; (global-set-key (kbd "<f12>") #'funasr-run).
 
 ;; The heavy lifting happens in a resident Python server
 ;; (scripts/funasr_server.py) that owns the microphone, keeps the models
@@ -231,6 +233,24 @@ the made up \"funasr-start\" on the initial call."
       (unless (process-live-p (get-process (format "funasr-%s" kind)))
         (funasr--open kind)))))
 
+(defun funasr--shutdown-server ()
+  "Quit the server process; it owns the microphone, so don't leave it running."
+  (when (process-live-p funasr--server-process)
+    (when funasr--port
+      (ignore-errors
+        (let ((proc (open-network-stream "funasr-quit" nil funasr-server-host funasr--port)))
+          (unwind-protect (process-send-string proc "QUIT\n")
+            (delete-process proc)))))
+    (delete-process funasr--server-process))
+  (setq funasr--port nil)
+  (funasr--modeline-update))
+
+;; otherwise an orphaned server keeps the microphone after Emacs exits
+(add-hook 'kill-emacs-hook
+          (lambda ()
+            (when (process-live-p funasr--server-process)
+              (delete-process funasr--server-process))))
+
 ;;; Connections
 
 (defun funasr--wanted-p (kind)
@@ -419,7 +439,9 @@ Keeps any partial tail line on the process until it completes."
     (setq funasr--modeline-text
           (cond ((process-live-p funasr--session) (propertize " 🎤" 'face 'font-lock-warning-face))
                 ((and funasr--listener (process-live-p funasr--listener)) " 👂")
-                ((process-live-p funasr--server-process) (propertize " ⌛" 'face 'shadow))
+                ;; hourglass only while loading; a loaded idle server shows nothing
+                ((and (process-live-p funasr--server-process) (null funasr--port))
+                 (propertize " ⌛" 'face 'shadow))
                 (t "")))
     (if (or (process-live-p funasr--server-process) (process-live-p funasr--session))
         (cl-pushnew entry global-mode-string :test #'equal)
@@ -481,6 +503,8 @@ talking; see `funasr-stop-on-silence'."
       (process-send-string funasr--listener "WAKE OFF\n")
       (delete-process funasr--listener))
     (setq funasr--listener nil)
+    (unless (or funasr--wanted-connections (process-live-p funasr--session))
+      (funasr--shutdown-server))
     (funasr--modeline-update)))
 
 ;;;###autoload
