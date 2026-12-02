@@ -196,6 +196,40 @@ Required when using openai server mode."
   :type 'string
   :group 'whisper)
 
+(defcustom whisper-backend 'faster-whisper
+  "Inference engine used to transcribe audio.
+
+- `faster-whisper' (default): the Python faster-whisper package.  Recording
+  also happens in Python (sounddevice) and stops automatically when you
+  finish speaking; see `whisper-faster-stop-on-silence'.  The first time
+  it is run, the uv installer is fetched into `whisper-install-directory'
+  and used to
+  create an isolated virtualenv (with its own Python) holding
+  faster-whisper, sounddevice, numpy, requests, openwakeword and
+  silero-vad there.  Nothing outside that directory is touched.
+- `whispercpp': the C/C++ port whisper.cpp.
+
+The faster-whisper backend is used when `whisper-server-mode' is nil."
+  :type '(choice (const :tag "faster-whisper (Python)" faster-whisper)
+                 (const :tag "whisper.cpp" whispercpp))
+  :group 'whisper)
+
+(defcustom whisper-faster-stop-on-silence 1.0
+  "Seconds of silence after speech that stop the recording.
+
+Only for the faster-whisper backend; uses silero-vad to notice you have
+finished speaking, so recording stops by itself.  Set to nil to stop
+recording manually instead (call `whisper-run' again while it records).
+Note that nil also skips loading silero-vad (and its torch dependency).
+`whisper-wakeword-mode' needs this non-nil for its sessions to end."
+  :type '(choice (const :tag "Stop manually" nil) number)
+  :group 'whisper)
+
+(defcustom whisper-faster-python-version "3.12"
+  "Python version uv should provide for the faster-whisper virtualenv."
+  :type 'string
+  :group 'whisper)
+
 (defcustom whisper-insert-text-at-point t
   "Whether to put whisper output under point in current buffer.
 
@@ -358,42 +392,153 @@ This hook will be run in the original buffer the text was just inserted."
              (not (eq major-mode 'vterm-mode)))
     (error "Buffer is read-only, can't insert text here")))
 
+;;; Faster-whisper backend
+
+(defvar whisper--faster-venv-name "whisper-faster")
+
+(defun whisper-faster--cache-dir ()
+  "Directory whisper.el keeps its caches in, with trailing slash."
+  (file-name-as-directory (expand-file-name whisper-install-directory)))
+
+(defun whisper-faster--venv-dir ()
+  "Virtualenv holding faster-whisper and its dependencies."
+  (file-name-as-directory
+   (expand-file-name whisper--faster-venv-name (whisper-faster--cache-dir))))
+
+(defun whisper-faster--venv-python ()
+  "Python interpreter inside the faster-whisper virtualenv."
+  (expand-file-name
+   (if (eq system-type 'windows-nt) "Scripts/python.exe" "bin/python")
+   (whisper-faster--venv-dir)))
+
+(defun whisper-faster--script ()
+  "Python script implementing the faster-whisper backend."
+  (expand-file-name "scripts/whisper_faster.py"
+                    (file-name-directory (locate-library "whisper"))))
+
+(defun whisper-faster--install-command ()
+  "Shell command to bootstrap uv and install the virtualenv into the cache.
+shortcut: uv bootstrap is verified on GNU/Linux only; Windows goes through
+PowerShell untested, manual install remains an option."
+  (let* ((cache (whisper-faster--cache-dir))
+         (uv-dir (expand-file-name "uv" cache))
+         (uv (expand-file-name (if (eq system-type 'windows-nt) "uv.exe" "uv") uv-dir))
+         (venv (directory-file-name (whisper-faster--venv-dir)))
+         (py (whisper-faster--venv-python))
+         ;; av<17: faster-whisper 1.2.1 breaks against PyAV 19 (metadata_errors)
+         (pkgs "faster-whisper 'av<17' sounddevice numpy requests openwakeword silero-vad"))
+    (if (eq system-type 'windows-nt)
+        (format (concat "mkdir \"%s\" 2> NUL && "
+                        "powershell -NoProfile -Command \"$env:UV_INSTALL_DIR='%s'; "
+                        "$env:INSTALLER_NO_MODIFY_PATH='1'; "
+                        "irm https://astral.sh/uv/install.ps1 | iex\" && "
+                        "set UV_TORCH_BACKEND=cpu && "
+                        "\"%s\" venv --python %s \"%s\" && "
+                        "\"%s\" pip install --python \"%s\" %s")
+                cache uv-dir uv whisper-faster-python-version venv uv py pkgs)
+      (format (concat "mkdir -p '%s' && "
+                      "curl -LsSf https://astral.sh/uv/install.sh "
+                      "| env UV_INSTALL_DIR='%s' INSTALLER_NO_MODIFY_PATH=1 sh && "
+                      "env UV_TORCH_BACKEND=cpu '%s' venv --python '%s' '%s' && "
+                      "env UV_TORCH_BACKEND=cpu '%s' pip install --python '%s' %s")
+              cache uv-dir uv whisper-faster-python-version venv uv py pkgs))))
+
+(defun whisper-faster--check-install-and-run (buffer status)
+  "Ensure the faster-whisper environment is installed, then record audio.
+
+BUFFER and STATUS are the compilation-finish-functions arguments of the
+installation job; STATUS is the made up \"whisper-start\" on the first call,
+following `whisper--check-install-and-run' convention."
+  (catch 'early-return
+    (unless (string-equal "whisper-start" status)
+      ;; shouldn't do anything when triggered by compilation buffers from elsewhere
+      (unless (eq buffer whisper--compilation-buffer)
+        (throw 'early-return nil))
+      (remove-hook 'compilation-finish-functions #'whisper-faster--check-install-and-run)
+      (when (string-equal "finished\n" status)
+        (kill-buffer whisper--compilation-buffer)))
+
+    (cond
+     ((string-equal "interrupt\n" status)
+      (when (file-directory-p (whisper-faster--venv-dir))
+        (delete-directory (whisper-faster--venv-dir) t)
+        (message "faster-whisper install interrupted, removed partial virtualenv"))
+      (throw 'early-return nil))
+
+     ((string-prefix-p "exited abnormally with code" status)
+      (display-buffer whisper--compilation-buffer)
+      (throw 'early-return nil))
+
+     ((not (file-exists-p (whisper-faster--venv-python)))
+      (if (yes-or-no-p
+           (format "The faster-whisper environment isn't installed, set it up at %s (uses uv, downloads Python and packages)? "
+                   (whisper-faster--venv-dir)))
+          (let ((compilation-buffer-name-function (lambda (_) whisper--compilation-buffer-name)))
+            (setq whisper--compilation-buffer (get-buffer-create whisper--compilation-buffer-name))
+            (add-hook 'compilation-finish-functions #'whisper-faster--check-install-and-run)
+            (compile (whisper-faster--install-command))
+            (throw 'early-return nil))
+        (error "Needs the faster-whisper environment")))
+
+     (t
+      (whisper--record-audio)))))
+
 ;; Maybe sox would be a lighter choice for something this simple?
 (defun whisper--record-command (output-file)
-  "Produces FFmpeg command to be run given location of OUTPUT-FILE."
-  (unless (executable-find "ffmpeg")
-    (error "Needs FFmpeg to record audio"))
+  "Produces command to record audio into OUTPUT-FILE.
 
-  (unless (or whisper--ffmpeg-input-file
-              whisper--ffmpeg-input-format)
-    (error "Set a suitable value for whisper--ffmpeg-input-format"))
+Uses the faster-whisper helper script when `whisper-backend' calls for it,
+FFmpeg otherwise."
+  (if (and (eq whisper-backend 'faster-whisper)
+           (not whisper-server-mode)
+           (not whisper--ffmpeg-input-file))
+      `(,(whisper-faster--venv-python) ,(whisper-faster--script)
+        "record" ,output-file
+        ,@(when whisper-recording-timeout
+            (list "--timeout" (number-to-string whisper-recording-timeout)))
+        ,@(when whisper-faster-stop-on-silence
+            (list "--stop-after" (number-to-string whisper-faster-stop-on-silence))))
 
-  (unless (or whisper--ffmpeg-input-file
-              whisper--ffmpeg-input-device)
-    (error "Set a suitable value for whisper--ffmpeg-input-device"))
+    (unless (executable-find "ffmpeg")
+      (error "Needs FFmpeg to record audio"))
 
-  `("ffmpeg"
-    ,@(unless whisper--ffmpeg-input-file
-        (list "-f" whisper--ffmpeg-input-format))
-    "-i" ,(or whisper--ffmpeg-input-file whisper--ffmpeg-input-device)
-    ,@(when (and (not whisper--ffmpeg-input-file) whisper-recording-timeout)
-        (list "-t" (number-to-string whisper-recording-timeout)))
-    "-ar" "16000"
-    "-y" ,output-file))
+    (unless (or whisper--ffmpeg-input-file
+                whisper--ffmpeg-input-format)
+      (error "Set a suitable value for whisper--ffmpeg-input-format"))
+
+    (unless (or whisper--ffmpeg-input-file
+                whisper--ffmpeg-input-device)
+      (error "Set a suitable value for whisper--ffmpeg-input-device"))
+
+    `("ffmpeg"
+      ,@(unless whisper--ffmpeg-input-file
+          (list "-f" whisper--ffmpeg-input-format))
+      "-i" ,(or whisper--ffmpeg-input-file whisper--ffmpeg-input-device)
+      ,@(when (and (not whisper--ffmpeg-input-file) whisper-recording-timeout)
+          (list "-t" (number-to-string whisper-recording-timeout)))
+      "-ar" "16000"
+      "-y" ,output-file)))
 
 (defun whisper-command (input-file)
-  "Produces whisper.cpp command to be run on the INPUT-FILE.
+  "Produces the transcription command to be run on the INPUT-FILE.
 
-If you want to use something other than whisper.cpp, you should override this
-function to produce the command for the inference engine of your choice."
-  `(,(whisper--find-whispercpp-main)
+Depending on `whisper-backend' this is faster-whisper or whisper.cpp; if you
+want to use something other than these, you should override this function to
+produce the command for the inference engine of your choice."
+  (if (eq whisper-backend 'faster-whisper)
+      `(,(whisper-faster--venv-python) ,(whisper-faster--script)
+        "transcribe" ,input-file
+        "--model" ,whisper-model
+        "--language" ,whisper-language
+        ,@(when whisper-translate '("--translate")))
+    `(,(whisper--find-whispercpp-main)
     ,@(when whisper-use-threads (list "--threads" (number-to-string whisper-use-threads)))
     ,@(when whisper-translate '("--translate"))
-    ,@(when whisper-show-progress-in-mode-line '("--print-progress"))
-    "--language" ,whisper-language
-    "--model" ,(whisper--model-file whisper-quantize)
-    "--no-timestamps"
-    "--file" ,input-file))
+      ,@(when whisper-show-progress-in-mode-line '("--print-progress"))
+      "--language" ,whisper-language
+      "--model" ,(whisper--model-file whisper-quantize)
+      "--no-timestamps"
+      "--file" ,input-file)))
 
 (defalias 'whisper--transcribe-command 'whisper-command)
 (make-obsolete 'whisper--transcribe-command 'whisper-command "0.1.6")
@@ -504,7 +649,9 @@ Uses `whisper-server-baseurl' if set, otherwise constructs from
                              ((string-match-p "exited abnormally with code [0-9]+\n" event)
                               (if whisper--ffmpeg-input-file
                                   (error "FFmpeg failed to convert given file")
-                                (error "FFmpeg failed to record audio")))))))))
+                                (error (if (eq whisper-backend 'faster-whisper)
+                                           "Recording failed; check microphone and faster-whisper install (see *whisper-stderr*)"
+                                         "FFmpeg failed to record audio"))))))))))
 
 (defun whisper--ensure-server ()
   "Ensure the whisper server is running."
@@ -896,7 +1043,8 @@ When ARG is given, uses a local file as input. Otherwise records the audio.
 
 This is a dwim function that does different things depending on current state:
 
-- When inference engine (whisper.cpp) isn't installed, installs it first.
+- When the inference engine (whisper.cpp or faster-whisper) isn't
+  installed, installs it first.
 - When speech recognition model isn't available, downloads it.
 - When installation/download is already in progress, cancels those.
 - When installation is valid, starts recording audio.
@@ -917,8 +1065,9 @@ This is a dwim function that does different things depending on current state:
      (t
       (setq whisper--point-buffer (current-buffer))
       (run-hooks 'whisper-before-transcription-hook)
-      (when (and whisper-install-whispercpp
-                 (not (memq whisper-server-mode '(openai remote))))
+      (when (and (not (memq whisper-server-mode '(openai remote)))
+                 (or (eq whisper-backend 'faster-whisper)
+                     whisper-install-whispercpp))
         (whisper--check-model-consistency))
       (setq-default
        whisper--ffmpeg-input-file
@@ -935,6 +1084,9 @@ This is a dwim function that does different things depending on current state:
        ;; For remote/API modes, skip whisper.cpp installation check
        ((memq whisper-server-mode '(remote openai))
         (whisper--record-audio))
+       ;; faster-whisper: bootstrap uv and virtualenv in cache on first run
+       ((eq whisper-backend 'faster-whisper)
+        (whisper-faster--check-install-and-run nil "whisper-start"))
        ;; For local whisper.cpp mode (both server and direct)
        (whisper-install-whispercpp
         (whisper--check-install-and-run nil "whisper-start"))
