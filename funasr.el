@@ -30,7 +30,9 @@
 ;; child process: Emacs tells it when to record over stdin, the worker
 ;; streams transcript lines back on stdout, and its debug output goes to
 ;; *funasr*.  It holds the microphone only during a session and dies with
-;; Emacs, so no orphan can keep recording.  The first run offers to install
+;; Emacs, so no orphan can keep recording, but it stays resident between
+;; sessions so the model stays loaded: `funasr-shutdown' lets it go.  The
+;; first run offers to install
 ;; itself with uv into `funasr-install-directory' (virtualenv plus ~650MB
 ;; model); nothing outside that directory is touched, and deleting it is a
 ;; complete uninstall.

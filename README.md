@@ -3,7 +3,7 @@
 Speak, and Emacs types. `funasr-run` starts a dictation session in the
 selected buffer: words appear while you are still talking, the model corrects
 itself as it listens, and a pause settles the sentence — punctuated and
-capitalized. Call it again to stop.
+capitalized. Call it again to stop, or just stop talking.
 
 Runs fully offline on the CPU: [NVIDIA Nemotron ASR Streaming
 0.6B](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) (a
@@ -29,9 +29,13 @@ shells; Windows is untested.
 
 *** Usage
 
-- =funasr-run= — start dictating into this buffer; call again to stop. The
-  microphone belongs to the worker only between those two calls, and the worker
-  exits with the session, so no orphan can keep recording.
+- =funasr-run= — start dictating into this buffer; call again to stop, or stop
+  talking for =funasr-stop-on-silence= seconds. Point stays after the dictated
+  text, so typing continues where dictation left off.
+- The microphone belongs to the worker only during a session, so no orphan can
+  keep recording. The worker itself stays resident with the model loaded, which
+  is what lets a second session start immediately; =funasr-shutdown= releases
+  the ~1 GB it sits on.
 - Shadowed text is provisional: it is what the model believes *so far*, and the
   last words may change. =funasr-after-insert-hook= runs after each settled
   sentence.
@@ -43,6 +47,9 @@ shells; Windows is untested.
 *** Options
 
 - =funasr-language= — force the language (="en"=, ="de-DE"=); empty detects it
+- =funasr-stop-on-silence= — pause that ends the session by itself (4.0 s by
+  default, nil to stop only by hand); sentences settle earlier, at the worker's
+  own =--stop-silence=
 - =funasr-args= — extra worker arguments, e.g. =(list "--threads" "2")=,
   ="--device" "3"= (which microphone), or ="--stop-silence" "2.0"= (the pause
   that settles a sentence; cutting inside a sentence costs accuracy)
@@ -56,7 +63,9 @@ shells; Windows is untested.
   socket server: Emacs sends =START=/=STOP=/=QUIT= on its stdin, and the worker
   answers =READY=, =PARTIAL= and =FINAL= lines on stdout (payloads are JSON),
   with debug output on stderr into =*funasr*=. One process, no port to fight
-  over, and it cannot outlive Emacs.
+  over, and it cannot outlive Emacs. =QUIT= goes only when =funasr-shutdown=
+  says so: between sessions the worker idles with the model loaded (~1 GB, the
+  microphone free) rather than paying its two-second load again.
 - =PARTIAL= carries the *whole* text of the sentence in progress, so the Elisp
   side replaces the live region instead of appending. Corrections stop at
   =FINAL=, which is append-only — that is what the model's no-rewriting contract
