@@ -4,7 +4,7 @@
 
 ;; Author: Tim Felgentreff <tim@felty.org>
 ;; URL: https://github.com/timfel/funasr.el
-;; Version: 0.1.0
+;; Version: 0.2.2
 ;; Package-Requires: ((emacs "27.1"))
 
 ;; This file is NOT part of GNU Emacs.
@@ -81,6 +81,16 @@ device index)."
   :type '(repeat string)
   :group 'funasr)
 
+(defcustom funasr-stop-on-silence 4.0
+  "Seconds of silence that end a dictation session on their own.
+
+Sentences settle sooner than that, by the worker's --stop-silence (see
+`funasr-args'); this is the *finished talking* timeout, after which the
+session closes by itself.  Set to nil to stop only by calling `funasr-run'
+again."
+  :type '(choice (const :tag "Stop manually" nil) number)
+  :group 'funasr)
+
 (defcustom funasr-before-transcription-hook (list #'funasr--check-buffer-read-only-p)
   "Hook run before a dictation session starts.
 
@@ -102,8 +112,8 @@ session."
   "Buffer being dictated into, or nil while no session is running.")
 (defvar funasr--pending nil
   "Non-nil while waiting for the worker's READY before recording.")
-(defvar funasr--stopping nil
-  "Non-nil after STOP was sent, so the worker leaving is expected.")
+(defvar funasr--idle-timer nil
+  "Counts down `funasr-stop-on-silence'; every bit of speech restarts it.")
 (defvar funasr--compilation-buffer nil)
 (defvar funasr--marker (make-marker)
   "Where the session's text starts and where the next sentence goes.")
@@ -210,24 +220,27 @@ process first: its sentinel must not tear down the session we are starting."
   "Start the Python worker, which reports READY once the model is loaded."
   (unless (funasr--installed-p)
     (error "Needs the funasr Python environment; run `funasr-run' to install it"))
-  (setq funasr--pending t)
-  (message "funasr: loading model (see *funasr*)")
-  (with-current-buffer (get-buffer-create "*funasr*") (erase-buffer))
-  (funasr--kill-stale-worker)
-  (setq funasr--process
-        (make-process
-         :name "funasr-worker"
-         :command (append
-                   (list (funasr--venv-python) (funasr--script)
-                         "--model-dir" funasr-model-directory
-                         "--language" funasr-language)
-                   funasr-args)
-         :noquery t
-         :filter #'funasr--worker-filter
-         :stderr (make-pipe-process :name "funasr-worker-stderr"
-                                    :buffer (get-buffer-create "*funasr*")
-                                    :noquery t)
-         :sentinel #'funasr--worker-sentinel)))
+  (if (and funasr--process (process-live-p funasr--process))
+      ;; the worker keeps the model loaded between sessions, see `funasr-shutdown'
+      (funasr--begin-recording funasr--process)
+    (setq funasr--pending t)
+    (message "funasr: loading model (see *funasr*)")
+    (with-current-buffer (get-buffer-create "*funasr*") (erase-buffer))
+    (funasr--kill-stale-worker)
+    (setq funasr--process
+            (make-process
+             :name "funasr-worker"
+             :command (append
+                       (list (funasr--venv-python) (funasr--script)
+                             "--model-dir" funasr-model-directory
+                             "--language" funasr-language)
+                       funasr-args)
+             :noquery t
+             :filter #'funasr--worker-filter
+             :stderr (make-pipe-process :name "funasr-worker-stderr"
+                                        :buffer (get-buffer-create "*funasr*")
+                                        :noquery t)
+             :sentinel #'funasr--worker-sentinel))))
 
 (defun funasr--worker-sentinel (process event)
   "The worker PROCESS ended with EVENT: commit the provisional text and reset."
@@ -243,10 +256,8 @@ process first: its sentinel must not tear down the session we are starting."
                 (funasr--insert-separator)
                 (insert funasr--live-text))))))
       (setq funasr--process nil)
-      (if funasr--stopping
-          (progn (setq funasr--stopping nil) (message "funasr: stopped"))
-        (message "funasr: worker stopped unexpectedly (%s), see *funasr*"
-                 (string-trim event)))
+      (message "funasr: worker stopped unexpectedly (%s), see *funasr*"
+               (string-trim event))
       (funasr--end-session))))
 
 ;;; Live insertion
@@ -280,14 +291,27 @@ process first: its sentinel must not tear down the session we are starting."
              (not (memq (char-before) '(?\s ?\n ?\t))))
     (insert " ")))
 
+(defun funasr--end-of-dictated-text ()
+  "Leave the marker after the text just inserted, pointing at the next one.
+
+The insertion type keeps the marker in front of text he types there himself,
+so that the next sentence lands after his typing, not in the middle of it.
+Point ends up after the inserted text as well, so typing continues there."
+  (set-marker funasr--marker (point))
+  (set-marker-insertion-type funasr--marker t))
+
 (defun funasr--live-update (text)
   "Show TEXT as the provisional text of the sentence in progress.
 
 Replaces the previous provisional text: a streaming model corrects the last
 words it produced while it keeps listening."
   (when (and funasr--session (not funasr--terminal-p) (marker-buffer funasr--marker))
+    (funasr--activity)
     (with-current-buffer (marker-buffer funasr--marker)
       (funasr--remove-live)
+      ;; while provisional text hangs off the marker it has to stay behind it,
+      ;; otherwise there is nothing left to replace on the next update
+      (set-marker-insertion-type funasr--marker nil)
       (with-silent-modifications
         (goto-char funasr--marker)
         (funasr--insert-separator)
@@ -296,22 +320,51 @@ words it produced while it keeps listening."
         (setq funasr--live-text text)))))
 
 (defun funasr--commit (text)
-  "Replace the provisional text with the settled sentence TEXT."
+  "Replace the provisional text with the settled sentence TEXT.
+
+Point ends up after TEXT, as with the provisional text, so typing continues
+where dictation left off."
   (when (and (marker-buffer funasr--marker) (not (string-empty-p (string-trim text))))
+    (funasr--activity)
     (with-current-buffer (marker-buffer funasr--marker)
       (funasr--remove-live)
-      (save-excursion
-        (goto-char funasr--marker)
-        (funasr--insert-separator)
-        (funasr--insert-text text)
-        (set-marker funasr--marker (point)))
+      (goto-char funasr--marker)
+      (funasr--insert-separator)
+      (funasr--insert-text text)
+      (funasr--end-of-dictated-text)
       (run-hooks 'funasr-after-insert-hook)))
-  (funasr--remove-live))
+  (funasr--remove-live)
+  (unless funasr--session
+    (set-marker funasr--marker nil))) ; that was the tail of an already stopped session
 
 ;;; Session
 
+(defun funasr--activity ()
+  "Restart the auto-stop countdown, since something was just transcribed."
+  (when funasr--idle-timer (cancel-timer funasr--idle-timer))
+  (setq funasr--idle-timer
+        (and funasr--session funasr-stop-on-silence
+             (run-with-timer funasr-stop-on-silence nil #'funasr--idle-stop))))
+
+(defun funasr--begin-recording (process)
+  "Tell the worker PROCESS to open the microphone and start dictating."
+  (funasr--modeline-update)
+  (message "funasr: 🎤 go ahead")
+  (funasr--activity)
+  (process-send-string process "START\n"))
+
+(defun funasr--idle-stop ()
+  "Stop recording because the pause got long enough to count as finished."
+  (setq funasr--idle-timer nil)
+  (when funasr--session
+    (funasr--stop-session)
+    (message "funasr: stopped after %s seconds of silence" funasr-stop-on-silence)))
+
 (defun funasr--end-session ()
   "Drop the session's markers and refresh the mode line."
+  (when funasr--idle-timer
+    (cancel-timer funasr--idle-timer)
+    (setq funasr--idle-timer nil))
   (funasr--remove-live)
   (set-marker funasr--marker nil)
   (setq funasr--session nil
@@ -320,13 +373,11 @@ words it produced while it keeps listening."
   (funasr--modeline-update))
 
 (defun funasr--stop-session ()
-  "Tell the worker to stop recording; it quits once the tail is settled."
-  (setq funasr--stopping t)
-  (process-send-string funasr--process "STOP\nQUIT\n")
+  "Tell the worker to stop recording; it keeps the model loaded for next time."
+  (when funasr--process (process-send-string funasr--process "STOP\n"))
   (setq funasr--session nil)
   (funasr--remove-live)          ; the FINAL for the tail lands after this
-  (funasr--modeline-update)
-  (message "funasr: stopping"))
+  (funasr--modeline-update))
 
 ;;; Line protocol: a command word, plus one JSON value where there is a payload
 
@@ -354,9 +405,7 @@ Keeps any partial tail line on the process until it completes."
           ((string-match "\\`READY" line)
            (when funasr--pending
              (setq funasr--pending nil)
-             (funasr--modeline-update)
-             (message "funasr: 🎤 go ahead")
-             (process-send-string process "START\n")))
+             (funasr--begin-recording process)))
           ((string-match "\\`PARTIAL " line)
            (funasr--live-update (json-read-from-string (substring line 8))))
           ((string-match "\\`FINAL " line)
@@ -371,10 +420,10 @@ Keeps any partial tail line on the process until it completes."
   "Keep the mode line entry (and its registration) in sync."
   (let ((entry '(:eval funasr--modeline-text)))
     (setq funasr--modeline-text
-          (cond ((and (not funasr--process) (not funasr--stopping)) "")
-                (funasr--pending (propertize " ⌛" 'face 'shadow))
-                (t (propertize " 🎤" 'face 'font-lock-warning-face))))
-    (if (or funasr--process funasr--stopping)
+          (cond (funasr--pending (propertize " ⌛" 'face 'shadow))
+                (funasr--session (propertize " 🎤" 'face 'font-lock-warning-face))
+                (t "")))
+    (if funasr--process
         (cl-pushnew entry global-mode-string :test #'equal)
       (setq global-mode-string (remove entry global-mode-string)))
     (force-mode-line-update t)))
@@ -386,13 +435,18 @@ Keeps any partial tail line on the process until it completes."
   "Start a dictation session, streaming transcription into this buffer.
 
 Words appear while you speak them and are corrected as the model changes its
-mind, settling into punctuated sentences at your pauses.  Call it again to
-stop.  The Python worker holds the microphone only during a session.  When
-the Python environment isn't installed yet, offers to install it first."
+mind, settling into punctuated sentences at your pauses; point stays after
+the text, so typing continues where dictation left off.  Call it again to
+stop, or just stop talking for `funasr-stop-on-silence' seconds.  The worker
+holds the microphone only during a session but stays resident with the model
+loaded in between, so repeat sessions start immediately; see
+`funasr-shutdown'.  When the Python environment isn't installed yet, offers
+to install it first."
   (interactive)
   (cond
    ((and funasr--session (process-live-p funasr--process))
-    (funasr--stop-session))
+    (funasr--stop-session)
+    (message "funasr: stopped"))
    ((and (buffer-live-p funasr--compilation-buffer)
          (process-live-p (get-buffer-process funasr--compilation-buffer)))
     (interrupt-process (get-buffer-process funasr--compilation-buffer)))
@@ -400,7 +454,7 @@ the Python environment isn't installed yet, offers to install it first."
     (run-hooks 'funasr-before-transcription-hook)
     (setq funasr--session (current-buffer)
           funasr--terminal-p (memq major-mode '(vterm-mode term-mode eat-mode)))
-    (set-marker funasr--marker (point-marker))
+    (funasr--end-of-dictated-text)
     (set-marker funasr--live-end nil)
     (setq funasr--live-text "")
     (condition-case err
@@ -415,6 +469,21 @@ the Python environment isn't installed yet, offers to install it first."
   "Start the worker so it reports READY and we can begin recording."
   (funasr--ensure-process)
   (funasr--modeline-update))
+
+;;;###autoload
+(defun funasr-shutdown ()
+  "Release the microphone and let the worker go.
+
+It sits on roughly a gigabyte of memory while it keeps the model loaded; the
+next `funasr-run' after this one takes a moment to reload it.  A worker that
+is never shut down politely dies with Emacs, and closes the microphone as it
+goes."
+  (interactive)
+  (when funasr--session (funasr--stop-session))
+  (if (and funasr--process (process-live-p funasr--process))
+      (progn (process-send-string funasr--process "QUIT\n")
+             (message "funasr: worker shut down"))
+    (message "funasr: nothing to shut down")))
 
 (provide 'funasr)
 ;;; funasr.el ends here
