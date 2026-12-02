@@ -40,6 +40,7 @@ import time
 import numpy as np
 
 RATE = 16000
+DEBUG = bool(os.environ.get("FUNASR_DEBUG"))  # prints top wake scores, 1/s
 # paraformer-en + ct-punc decode near real time on CPU; set FUNASR_MODEL
 # to FunAudioLLM/Fun-ASR-Nano-2512 for the bigger model on a GPU box.
 DEFAULT_MODEL = "funasr/paraformer-en"
@@ -183,7 +184,12 @@ class Engine:
             if time.monotonic() > self.deadline:
                 self.state = "idle"
         elif self.wake_enabled:
-            for word, score in self.oww.predict(int16_block).items():
+            scores = self.oww.predict(int16_block)
+            if DEBUG and time.monotonic() > getattr(self, "_next_dbg", 0):
+                self._next_dbg = time.monotonic() + 1
+                word, score = max(scores.items(), key=lambda kv: kv[1], default=("-", 0.0))
+                print("DBG %.2f %s" % (score, word), file=sys.stderr, flush=True)
+            for word, score in scores.items():
                 if word in self.oww_names and score >= self.args.wake_threshold:
                     self.oww.reset()
                     self.state = "pending"
