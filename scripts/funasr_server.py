@@ -317,6 +317,10 @@ def main():
     args = parser.parse_args()
 
     engine = Engine(args)
+    try:
+        engine.run()  # open the microphone; wake word and sessions share it
+    except Exception as exc:
+        sys.exit("can't open microphone: %s" % exc)
 
     socketserver.ThreadingTCPServer.allow_reuse_address = True
     server = socketserver.ThreadingTCPServer((args.host, args.port), Handler)
