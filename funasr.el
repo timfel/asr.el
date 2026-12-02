@@ -215,6 +215,9 @@ the made up \"funasr-start\" on the initial call."
                       "--wake-threshold" ,(number-to-string funasr-wakeword-threshold)
                       "--stop-after" ,(number-to-string (or funasr-stop-on-silence 0)))
            :buffer "*funasr-server*"
+           :stderr (make-pipe-process :name "funasr-server-stderr"
+                                      :buffer (get-buffer-create "*funasr-server*")
+                                      :noquery t)
            :filter #'funasr--server-filter
            :noquery t)))
   (funasr--modeline-update))
