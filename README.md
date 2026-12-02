@@ -20,8 +20,8 @@ laptop CPU.
 #+end_src
 
 The first =funasr-run= offers to install the Python side: the uv installer is
-fetched into =funasr-install-directory= (default
-=~/.emacs.d/.cache/funasr/=) and used to create an isolated virtualenv (its own
+fetched into =~/.emacs.d/.cache/funasr/= (=funasr-install-directory=) and used
+to create an isolated virtualenv (its own
 Python 3.12, no PyTorch: =sherpa-onnx=, =sounddevice=, =numpy=, ~100 MB) and to
 unpack the model (~650 MB) below it. Nothing outside that directory is touched;
 deleting it is a complete uninstall. The uv bootstrap is verified on POSIX
@@ -43,11 +43,9 @@ shells; Windows is untested.
 *** Options
 
 - =funasr-language= — force the language (="en"=, ="de-DE"=); empty detects it
-- =funasr-model-directory= — where =tokens.txt= and the ONNX files live
 - =funasr-args= — extra worker arguments, e.g. =(list "--threads" "2")=,
   ="--device" "3"= (which microphone), or ="--stop-silence" "2.0"= (the pause
   that settles a sentence; cutting inside a sentence costs accuracy)
-- =funasr-install-directory= — where uv, the virtualenv and the model live
 - =funasr-before-transcription-hook= — runs before a session starts (by default
   refuses read-only buffers); errors abort the session
 - =funasr-after-insert-hook= — runs after a settled sentence is inserted

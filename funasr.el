@@ -56,21 +56,16 @@
 Swap in another streaming export to change model or latency; a streaming
 Zipformer also needs \"--feature-dim\" \"80\" in `funasr-args'.")
 
-(defcustom funasr-install-directory (locate-user-emacs-file ".cache/funasr/")
-  "Directory holding uv, the Python virtualenv and the models."
-  :type 'directory
-  :group 'funasr)
+(defconst funasr-install-directory
+  (file-name-as-directory (locate-user-emacs-file ".cache/funasr"))
+  "Root of everything funasr installs, with trailing slash.
 
-(defcustom funasr-model-directory
-  (expand-file-name
-   (concat "models/" funasr--model-name)
-   (file-name-as-directory (locate-user-emacs-file ".cache/funasr/")))
-  "Directory holding tokens.txt and the encoder/decoder/joiner ONNX files.
+Holds uv, the Python virtualenv and the models; deleting it is a complete
+uninstall.")
 
-The installer puts it below `funasr-install-directory'; point this
-elsewhere if you keep your models in another volume."
-  :type 'directory
-  :group 'funasr)
+(defconst funasr-model-directory
+  (expand-file-name (concat "models/" funasr--model-name) funasr-install-directory)
+  "Directory holding tokens.txt and the encoder/decoder/joiner ONNX files.")
 
 (defcustom funasr-language ""
   "Spoken language, e.g. \"en\" or \"de-DE\"; empty string detects it automatically."
@@ -120,19 +115,11 @@ session."
   "Non-nil for terminal buffers, where in-place corrections are impossible.")
 (defvar funasr--modeline-text "")
 
-(defun funasr--cache-dir ()
-  "Root of everything funasr installs, with trailing slash."
-  (file-name-as-directory (expand-file-name funasr-install-directory)))
-
-(defun funasr--model-dir ()
-  "Directory of the model."
-  (expand-file-name funasr-model-directory))
-
 (defun funasr--venv-python ()
   "Python interpreter inside the package virtualenv."
   (expand-file-name
    (if (eq system-type 'windows-nt) "venv/Scripts/python.exe" "venv/bin/python")
-   (funasr--cache-dir)))
+   funasr-install-directory))
 
 (defun funasr--script ()
   "Path of the bundled Python worker."
@@ -142,7 +129,7 @@ session."
 (defun funasr--installed-p ()
   "Whether the virtualenv and the unpacked model are there."
   (and (file-exists-p (funasr--venv-python))
-       (file-directory-p (funasr--model-dir))))
+       (file-directory-p funasr-model-directory)))
 
 ;;; Environment install (via uv, entirely inside `funasr-install-directory')
 
@@ -150,7 +137,7 @@ session."
   "Shell command bootstrapping uv, the venv, the Python deps and the model.
 
 shortcut: verified on POSIX shells only; Windows users are on their own."
-  (let* ((cache (funasr--cache-dir))
+  (let* ((cache funasr-install-directory)
          (models (expand-file-name "models" cache))
          (uv-dir (expand-file-name "uv" cache))
          (uv (expand-file-name "uv" uv-dir))
@@ -184,8 +171,8 @@ the made up \"funasr-start\" on the initial call."
 
     (cond
      ((string-equal "interrupt\n" status)
-      (when (file-directory-p (expand-file-name "venv" (funasr--cache-dir)))
-        (delete-directory (expand-file-name "venv" (funasr--cache-dir)) t)
+      (when (file-directory-p (expand-file-name "venv" funasr-install-directory))
+        (delete-directory (expand-file-name "venv" funasr-install-directory) t)
         (message "funasr install interrupted, removed partial virtualenv"))
       (throw 'early-return nil))
 
@@ -196,7 +183,7 @@ the made up \"funasr-start\" on the initial call."
      ((not (file-exists-p (funasr--venv-python)))
       (if (yes-or-no-p
            (format "funasr's Python environment isn't installed, set it up at %s (uses uv, downloads Python and ~650MB of models)? "
-                   (funasr--cache-dir)))
+                   funasr-install-directory))
           (let ((compilation-buffer-name-function (lambda (_) "*funasr-compilation*")))
             (setq funasr--compilation-buffer (get-buffer-create "*funasr-compilation*"))
             (add-hook 'compilation-finish-functions #'funasr--check-install-and-run)
@@ -223,7 +210,7 @@ the made up \"funasr-start\" on the initial call."
          :name "funasr-worker"
          :command (append
                    (list (funasr--venv-python) (funasr--script)
-                         "--model-dir" (funasr--model-dir)
+                         "--model-dir" funasr-model-directory
                          "--language" funasr-language)
                    funasr-args)
          :noquery t
