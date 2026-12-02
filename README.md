@@ -1,5 +1,16 @@
 # funasr.el
 
+**DANGER**, completely slopcoded, I read the code, but did not type a single
+character!
+
+...
+
+...
+
+still here?
+
+...
+
 Speak, and Emacs types. `funasr-run` starts a dictation session in the
 selected buffer: words appear while you are still talking, the model corrects
 itself as it listens, and a pause settles the sentence — punctuated and
