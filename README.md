@@ -43,8 +43,8 @@ The uv bootstrap is verified on POSIX shells; Windows is untested.
 - In vterm/term/eat buffers the text is sent to the terminal instead of
   inserted.
 
-Mode line: ~ Fun~ = server loading, ~ Fun = listening for wake word,
-~ FunREC = recording.
+~ ⌛ = server loading, ~ 👂 = listening for wake word,
+~ 🎤 = recording (transcribing as you speak).
 
 *** Options
 
