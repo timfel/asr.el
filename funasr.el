@@ -414,9 +414,9 @@ Keeps any partial tail line on the process until it completes."
   "Keep the mode line entry (and its registration) in sync."
   (let ((entry '(:eval funasr--modeline-text)))
     (setq funasr--modeline-text
-          (cond ((process-live-p funasr--session) (propertize " FunREC" 'face 'font-lock-warning-face))
-                ((and funasr--listener (process-live-p funasr--listener)) " Fun")
-                ((process-live-p funasr--server-process) (propertize " Fun~" 'face 'shadow))
+          (cond ((process-live-p funasr--session) (propertize " 🎤" 'face 'font-lock-warning-face))
+                ((and funasr--listener (process-live-p funasr--listener)) " 👂")
+                ((process-live-p funasr--server-process) (propertize " ⌛" 'face 'shadow))
                 (t "")))
     (if (or (process-live-p funasr--server-process) (process-live-p funasr--session))
         (cl-pushnew entry global-mode-string :test #'equal)
