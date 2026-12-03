@@ -51,7 +51,7 @@ import numpy as np
 
 RATE = 16000
 DEFAULT_MODEL_DIR = os.path.expanduser(
-    "~/.emacs.d/.cache/funasr/models/"
+    "~/.emacs.d/.cache/asr/models/"
     "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11")
 
 

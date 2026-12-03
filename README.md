@@ -1,4 +1,4 @@
-# funasr.el
+# asr.el
 
 **DANGER**, completely slopcoded, I read the code, but did not type a single
 character!
@@ -11,7 +11,7 @@ still here?
 
 ...
 
-Speak, and Emacs types. `funasr-run` starts a dictation session in the
+Speak, and Emacs types. `asr-run` starts a dictation session in the
 selected buffer: words appear while you are still talking, the model corrects
 itself as it listens, and a pause settles the sentence — punctuated and
 capitalized. Call it again to stop, or just stop talking.
@@ -25,13 +25,13 @@ laptop CPU.
 *** Setup
 
 #+begin_src elisp
-(use-package funasr
-  :vc (:url "https://github.com/timfel/funasr.el" :branch "master")
-  :bind ("<f12>" . funasr-run))
+(use-package asr
+  :vc (:url "https://github.com/timfel/asr.el" :branch "master")
+  :bind ("<f12>" . asr-run))
 #+end_src
 
-The first =funasr-run= offers to install the Python side: the uv installer is
-fetched into =~/.emacs.d/.cache/funasr/= (=funasr-install-directory=) and used
+The first =asr-run= offers to install the Python side: the uv installer is
+fetched into =~/.emacs.d/.cache/asr/= (=asr-install-directory=) and used
 to create an isolated virtualenv (its own
 Python 3.12, no PyTorch: =sherpa-onnx=, =sounddevice=, =numpy=, ~100 MB) and to
 unpack the model (~650 MB) below it. Nothing outside that directory is touched;
@@ -40,15 +40,15 @@ shells; Windows is untested.
 
 *** Usage
 
-- =funasr-run= — start dictating into this buffer; call again to stop, or stop
-  talking for =funasr-stop-on-silence= seconds. Point stays after the dictated
+- =asr-run= — start dictating into this buffer; call again to stop, or stop
+  talking for =asr-stop-on-silence= seconds. Point stays after the dictated
   text, so typing continues where dictation left off.
 - The microphone belongs to the worker only during a session, so no orphan can
   keep recording. The worker itself stays resident with the model loaded, which
-  is what lets a second session start immediately; =funasr-shutdown= releases
+  is what lets a second session start immediately; =asr-shutdown= releases
   the ~1 GB it sits on.
 - Shadowed text is provisional: it is what the model believes *so far*, and the
-  last words may change. =funasr-after-insert-hook= runs after each settled
+  last words may change. =asr-after-insert-hook= runs after each settled
   sentence.
 - Mode line: ⌛ = the worker is loading the model, 🎤 = recording.
 - In vterm/term/eat buffers the settled text is sent to the terminal instead of
@@ -57,24 +57,24 @@ shells; Windows is untested.
 
 *** Options
 
-- =funasr-language= — force the language (="en"=, ="de-DE"=); empty detects it
-- =funasr-stop-on-silence= — pause that ends the session by itself (4.0 s by
+- =asr-language= — force the language (="en"=, ="de-DE"=); empty detects it
+- =asr-stop-on-silence= — pause that ends the session by itself (4.0 s by
   default, nil to stop only by hand); sentences settle earlier, at the worker's
   own =--stop-silence=
-- =funasr-args= — extra worker arguments, e.g. =(list "--threads" "2")=,
+- =asr-args= — extra worker arguments, e.g. =(list "--threads" "2")=,
   ="--device" "3"= (which microphone), or ="--stop-silence" "2.0"= (the pause
   that settles a sentence; cutting inside a sentence costs accuracy)
-- =funasr-before-transcription-hook= — runs before a session starts (by default
+- =asr-before-transcription-hook= — runs before a session starts (by default
   refuses read-only buffers); errors abort the session
-- =funasr-after-insert-hook= — runs after a settled sentence is inserted
+- =asr-after-insert-hook= — runs after a settled sentence is inserted
 
 *** Design notes
 
 - The worker (=scripts/asr_stream.py=) is an ordinary child process, not a
   socket server: Emacs sends =START=/=STOP=/=QUIT= on its stdin, and the worker
   answers =READY=, =PARTIAL= and =FINAL= lines on stdout (payloads are JSON),
-  with debug output on stderr into =*funasr*=. One process, no port to fight
-  over, and it cannot outlive Emacs. =QUIT= goes only when =funasr-shutdown=
+  with debug output on stderr into =*asr*=. One process, no port to fight
+  over, and it cannot outlive Emacs. =QUIT= goes only when =asr-shutdown=
   says so: between sessions the worker idles with the model loaded (~1 GB, the
   microphone free) rather than paying its two-second load again.
 - =PARTIAL= carries the *whole* text of the sentence in progress, so the Elisp
@@ -85,5 +85,5 @@ shells; Windows is untested.
   (i.e. CUDA), and its ONNX-CPU ports are offline models that want a finished
   utterance. A model trained to stream beats one bolted onto streaming, and it
   needs no separate punctuation model either.
-- Tests: =emacs -batch -L . -l funasr-test.el -f ert-run-tests-batch-and-exit=,
+- Tests: =emacs -batch -L . -l asr-test.el -f ert-run-tests-batch-and-exit=,
   and =scripts/asr_stream.py --wav FILE= replays a wav through the worker itself.
